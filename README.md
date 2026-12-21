@@ -21,6 +21,15 @@ elegida por ti** y **5 widgets de un toque en los ajustes rápidos** de Android.
 > una CA de sistema y permite interceptar TLS: úsala solo en equipos de prueba. No es una
 > herramienta para cobrar, defraudar ni atacar equipos de terceros.
 
+### Por qué existe
+
+Poner a punto una terminal de pago para investigar su app (TLS con pinning, flujos de tarjeta con
+APDU, instrumentación con Frida, lectores e impresora vía POSIL) normalmente requiere media docena
+de trucos de root repartidos entre scripts, `adb` y archivos en `/data/local/tmp`, y repetirlos
+cada vez que la terminal reinicia. Lab Master junta esos interruptores en una app con estado en
+vivo y los expone como mosaicos de ajustes rápidos, con una CA de sistema que puedes elegir desde
+un archivo en lugar de estar fija a una herramienta.
+
 <details>
 <summary><b>English summary</b></summary>
 

@@ -57,6 +57,15 @@ class MainActivity : Activity() {
         }
         val scroll = ScrollView(this).apply { addView(content); setBackgroundColor(bg) }
         setContentView(scroll)
+        // targetSdk 35 draws edge-to-edge: reserve the status and navigation bars (and cutout)
+        // so the first card is not under the clock and the log is not under the nav buttons.
+        scroll.setOnApplyWindowInsetsListener { v, insets ->
+            val bars = insets.getInsets(
+                android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout()
+            )
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
         buildUi()
         handler.post(tick)
     }

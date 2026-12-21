@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Reportar una vulnerabilidad (privado)
+    url: https://github.com/Glitchboi-sudo/lab-master/security/advisories/new
+    about: Usa Security Advisories para fallos explotables; no abras un issue público.
+  - name: Leer la política de seguridad
+    url: https://github.com/Glitchboi-sudo/lab-master/blob/main/SECURITY.md
+    about: Alcance, riesgos conocidos de diseño y versiones soportadas.

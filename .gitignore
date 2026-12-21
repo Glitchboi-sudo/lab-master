@@ -1,0 +1,19 @@
+# Android / Gradle
+.gradle/
+build/
+app/build/
+posil/build/
+local.properties
+*.iml
+.idea/
+captures/
+
+# Build outputs and keys (the repo keeps sources; releases carry the binaries)
+dist/
+rootd/bin/
+rootd/labrootd
+rootd/rootdctl
+*.apk
+*.aab
+*.jks
+*.keystore

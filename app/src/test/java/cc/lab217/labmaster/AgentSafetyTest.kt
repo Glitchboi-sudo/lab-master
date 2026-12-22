@@ -96,6 +96,33 @@ class AgentSafetyTest {
     }
 
     @Test
+    fun probeStepPacksSeqInOrder() {
+        val seq = step("""{"cmd":70,"seq":[{"i":1},{"i":5},{"b":"A1B2"},{"i":7}]}""")
+        assertNull(seq.error)
+        assertEquals(
+            ParcelOut().int(1).int(5).bytes(byteArrayOf(0xA1.toByte(), 0xB2.toByte())).int(7).toByteArray().toList(),
+            seq.args.toList(),
+        )
+
+        val intOnly = step("""{"cmd":70,"seq":[{"i":42}]}""")
+        assertNull(intOnly.error)
+        assertEquals(ParcelOut().int(42).toByteArray().toList(), intOnly.args.toList())
+
+        val bytesOnly = step("""{"cmd":70,"seq":[{"b":"00FF"}]}""")
+        assertNull(bytesOnly.error)
+        assertEquals(ParcelOut().bytes(byteArrayOf(0x00, 0xFF.toByte())).toByteArray().toList(), bytesOnly.args.toList())
+
+        for (bad in listOf(
+            """{"cmd":70,"seq":[{"i":1},{"x":1}]}""",
+            """{"cmd":70,"seq":[{"b":"ABC"}]}""",
+        )) {
+            val s = step(bad)
+            assertNotNull("$bad should fail", s.error)
+            assertTrue("${s.error}", s.error!!.startsWith("bad step arguments"))
+        }
+    }
+
+    @Test
     fun stepWithoutArgsIsStillAllowed() {
         val s = step("""{"cmd":64}""")
         assertNull(s.error)

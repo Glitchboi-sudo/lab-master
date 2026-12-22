@@ -224,11 +224,14 @@ las operaciones de una sola vez (`status`, `sp`, `screen`, `icc`, `picc`, `msr`,
   envía en una sola sesión POSIL los ids de lector indicados (PICC 64/65/67/68, M1/VICC/MIFARE
   69–75, FeliCa 192–195, VICC_FM 196–199 — lista blanca `PROBE_IDS`) para sondear tecnologías
   que la lista compartida del cliente POSIL no cubre. Cada paso lleva `cmd` (obligatorio) y,
-  opcionalmente, los argumentos POSIL en este orden: `preint` (entero suelto), `ints` (arreglo
-  de enteros) y `bytes` (hex); además `wait_ms` (pausa antes de enviar, 0..5000 ms; omisión 0) y
-  `timeout_ms` (espera de la respuesta, 100..10000 ms; omisión 5000). Cada paso solo admite esos
-  seis campos: el agente rechaza campos desconocidos (con error `unknown step field: …`), los
-  valores fuera de rango y los `cmd` que no están en `PROBE_IDS`.
+  opcionalmente, los argumentos POSIL: con `preint` (entero suelto), `ints` (arreglo de enteros)
+  y `bytes` (hex), empaquetados en ese orden; o con `seq`, una lista ordenada de
+  `{"i": entero}` / `{"b": hex}` para comandos cuyo AIDL mezcla ints y bytes (p. ej. M1_KEY_AUTH;
+  si viene junto a `preint`/`ints`/`bytes`, gana `seq`). Además `wait_ms` (pausa antes de enviar,
+  0..5000 ms; omisión 0) y `timeout_ms` (espera de la respuesta, 100..10000 ms; omisión 5000).
+  Cada paso solo admite esos siete campos: el agente rechaza campos desconocidos (con error
+  `unknown step field: …`), los valores fuera de rango, los objetos inválidos dentro de `seq` y
+  los `cmd` que no están en `PROBE_IDS`.
   Responde `{"ok":true,"steps":[{"cmd":…,"ok":…,"error":…,"code":…,"data":"…","ints":"…","ms":…}]}`
   (un elemento por paso, con `data` en hex si la respuesta trae bytes e `ints` como
   `"a,b,c"`). Los ids de PED/PIN/llaves se rechazan en el agente y en `PosilClient.labRequest`;

@@ -61,7 +61,7 @@ class AgentService : Service() {
         internal fun validSimCmd(cmd: String): Boolean =
             cmd.isNotEmpty() && cmd.length <= 200 && cmd.matches(Regex("[A-Za-z0-9 ._:=/-]+"))
 
-        private val PROBE_STEP_FIELDS = setOf("cmd", "preint", "ints", "bytes", "wait_ms", "timeout_ms")
+        private val PROBE_STEP_FIELDS = setOf("cmd", "preint", "ints", "bytes", "seq", "wait_ms", "timeout_ms")
 
         /** One validated probe step: [args] and bounded waits, or [error]. */
         internal class ProbeStep(
@@ -88,6 +88,24 @@ class AgentService : Service() {
             if (timeoutMs !in 100..10_000) return ProbeStep(error = "timeout_ms out of range (100..10000): $timeoutMs")
             val args = try {
                 when {
+                    st.has("seq") -> {
+                        // Free-order sequence for commands whose AIDL writes several ints/arrays
+                        // (M1_KEY_AUTH: int keyType, int blk, bytes key, bytes serial).
+                        val seq = st.getJSONArray("seq")
+                        val p = ParcelOut()
+                        for (j in 0 until seq.length()) {
+                            val part = seq.getJSONObject(j)
+                            val keys = part.keys().asSequence().toSet()
+                            require(keys == setOf("i") || keys == setOf("b")) {
+                                "bad seq item (need i or b): $part"
+                            }
+                            when {
+                                part.has("i") -> p.int(part.getInt("i"))
+                                else -> p.bytes(hexToBytes(part.getString("b")))
+                            }
+                        }
+                        p.toByteArray()
+                    }
                     st.has("preint") || st.has("ints") || st.has("bytes") -> {
                         val p = ParcelOut()
                         if (st.has("preint")) p.int(st.getInt("preint"))

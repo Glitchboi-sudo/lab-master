@@ -11,9 +11,11 @@ Todos los cambios notables de Lab Master se documentan en este archivo. El forma
   que la lista compartida no cubre: modos alternativos de `PICC_DETECT`, MIFARE Classic, VICC /
   ISO 15693 y FeliCa. Recibe `{"steps":[{"cmd":<id POSIL>,"preint":…,"ints":[…],"bytes":"<hex>",
   "wait_ms":…,"timeout_ms":…}, …]}` (`preint` entero suelto, `ints` arreglo de enteros y `bytes`
-  hex se empaquetan en ese orden como argumentos del comando; `wait_ms` es la pausa previa y
-  `timeout_ms` la espera de la respuesta). El paso solo admite esos seis campos: se rechazan los
-  campos desconocidos, `wait_ms` fuera de 0..5000 ms y `timeout_ms` fuera de 100..10000 ms. Los
+  hex se empaquetan en ese orden como argumentos del comando; alternativa `seq`, lista ordenada
+  de `{"i": entero}` y `{"b": hex}` para comandos que mezclan ints y bytes, p. ej. M1_KEY_AUTH;
+  `wait_ms` es la pausa previa y `timeout_ms` la espera de la respuesta). El paso solo admite
+  esos siete campos: se rechazan los campos desconocidos, los objetos inválidos dentro de `seq`,
+  `wait_ms` fuera de 0..5000 ms y `timeout_ms` fuera de 100..10000 ms. Los
   pasos se envían en una sola sesión POSIL con `PosilClient.labRequest`
   (`posil/PosilClient.kt`), que solo admite una lista blanca de ids de lector (`PROBE_IDS` en
   `AgentService`: PICC 64/65/67/68, M1/VICC/MIFARE 69–75, FeliCa 192–195, VICC_FM 196–199); los

@@ -217,7 +217,7 @@ class PosilClient(input: InputStream, private val output: OutputStream) : Closea
         runCatching { output.close() }
     }
 
-    private companion object {
+    internal companion object {
         /** PED / PIN / key / emulation ids: never sent by [labRequest]. */
         val PED_IDS = setOf(
             63, 86, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143,

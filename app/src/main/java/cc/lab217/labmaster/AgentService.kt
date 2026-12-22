@@ -48,12 +48,63 @@ class AgentService : Service() {
         private const val NOTIF = 41
 
         /** POSIL ids the lab probe op may send: card-reader open/detect/close/exchange only. */
-        private val PROBE_IDS = setOf(
+        internal val PROBE_IDS = setOf(
             64, 65, 67, 68,                    // PICC open/detect/remove/close
             69, 70, 71, 72, 73, 74, 75,        // M1 auth/read/write/operate, raw, VICC, MIFARE
             192, 193, 194, 195,                // FeliCa open/detect/exchange/close
             196, 197, 198, 199,                // VICC_FM open/detect/exchange/close
         )
+
+        internal const val ROOTD_DOWN = "labrootd no responde en 127.0.0.1:9092 (arráncalo: cd /data/local/tmp/lab && ./labrootd)"
+
+        /** Valid [opSim] commands: no shell metacharacters, bounded length. */
+        internal fun validSimCmd(cmd: String): Boolean =
+            cmd.isNotEmpty() && cmd.length <= 200 && cmd.matches(Regex("[A-Za-z0-9 ._:=/-]+"))
+
+        private val PROBE_STEP_FIELDS = setOf("cmd", "preint", "ints", "bytes", "wait_ms", "timeout_ms")
+
+        /** One validated probe step: [args] and bounded waits, or [error]. */
+        internal class ProbeStep(
+            val args: ByteArray = ByteArray(0),
+            val waitMs: Long = 0,
+            val timeoutMs: Long = 5_000,
+            val error: String? = null,
+        )
+
+        private fun hexToBytes(text: String): ByteArray {
+            val clean = text.filter { it.isLetterOrDigit() }
+            require(clean.length % 2 == 0) { "odd hex length" }
+            return ByteArray(clean.length / 2) { i -> clean.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+        }
+
+        internal fun parseProbeStep(st: JSONObject): ProbeStep {
+            val unknown = st.keys().asSequence().filterNot { it in PROBE_STEP_FIELDS }.toList()
+            if (unknown.isNotEmpty()) {
+                return ProbeStep(error = "unknown step field: ${unknown.joinToString(", ")} (use bytes/ints/preint)")
+            }
+            val waitMs = st.optLong("wait_ms", 0)
+            if (waitMs !in 0..5_000) return ProbeStep(error = "wait_ms out of range (0..5000): $waitMs")
+            val timeoutMs = st.optLong("timeout_ms", 5_000)
+            if (timeoutMs !in 100..10_000) return ProbeStep(error = "timeout_ms out of range (100..10000): $timeoutMs")
+            val args = try {
+                when {
+                    st.has("preint") || st.has("ints") || st.has("bytes") -> {
+                        val p = ParcelOut()
+                        if (st.has("preint")) p.int(st.getInt("preint"))
+                        if (st.has("ints")) {
+                            val a = st.getJSONArray("ints")
+                            p.ints(*IntArray(a.length()) { a.getInt(it) })
+                        }
+                        if (st.has("bytes")) p.bytes(hexToBytes(st.getString("bytes")))
+                        p.toByteArray()
+                    }
+                    else -> ByteArray(0)
+                }
+            } catch (e: Exception) {
+                return ProbeStep(error = "bad step arguments: " + (e.message ?: e.javaClass.simpleName))
+            }
+            return ProbeStep(args, waitMs, timeoutMs)
+        }
     }
 
     private var server: ServerSocket? = null
@@ -159,7 +210,7 @@ class AgentService : Service() {
      */
     private fun opSim(o: JSONObject): JSONObject {
         val cmd = o.optString("cmd", "info").trim()
-        if (cmd.isEmpty() || cmd.length > 200 || !cmd.matches(Regex("[A-Za-z0-9 ._:=/-]+"))) {
+        if (!validSimCmd(cmd)) {
             return JSONObject().put("ok", false).put("error", "cmd no válido (solo [A-Za-z0-9 ._:=/-])")
         }
         val raw = try {
@@ -178,8 +229,7 @@ class AgentService : Service() {
                 sb.toString()
             }
         } catch (e: Exception) {
-            return JSONObject().put("ok", false)
-                .put("error", "labrootd no responde en 127.0.0.1:9092 (arráncalo: lab.sh rootd)")
+            return JSONObject().put("ok", false).put("error", ROOTD_DOWN)
         }
         return try {
             JSONObject(raw)
@@ -243,12 +293,6 @@ class AgentService : Service() {
     private fun opScreen(on: Boolean): JSONObject = withClient { client ->
         val reply = client.request(Posil.SCREEN_STATE, ParcelOut().ints(if (on) 1 else 0).toByteArray(), 3_000)
         JSONObject().put("ok", reply.ok).put("error", reply.error).put("code", reply.body.code)
-    }
-
-    private fun hexToBytes(text: String): ByteArray {
-        val clean = text.filter { it.isLetterOrDigit() }
-        require(clean.length % 2 == 0) { "odd hex length" }
-        return ByteArray(clean.length / 2) { i -> clean.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
     }
 
     private fun ByteArray.hex(): String = joinToString("") { "%02X".format(it) }
@@ -377,23 +421,15 @@ class AgentService : Service() {
                     out.put(item.put("ok", false).put("error", "not on the probe list"))
                     continue
                 }
-                val args = when {
-                    st.has("preint") || st.has("ints") || st.has("bytes") -> {
-                        val p = ParcelOut()
-                        if (st.has("preint")) p.int(st.getInt("preint"))
-                        if (st.has("ints")) {
-                            val a = st.getJSONArray("ints")
-                            p.ints(*IntArray(a.length()) { a.getInt(it) })
-                        }
-                        if (st.has("bytes")) p.bytes(hexToBytes(st.getString("bytes")))
-                        p.toByteArray()
-                    }
-                    else -> ByteArray(0)
+                val step = parseProbeStep(st)
+                if (step.error != null) {
+                    out.put(item.put("ok", false).put("error", step.error))
+                    continue
                 }
-                if (st.has("wait_ms")) Thread.sleep(st.getLong("wait_ms"))
+                if (step.waitMs > 0) Thread.sleep(step.waitMs)
                 val t0 = System.nanoTime()
                 try {
-                    val reply = client.labRequest(cmd, args, st.optLong("timeout_ms", 5_000))
+                    val reply = client.labRequest(cmd, step.args, step.timeoutMs)
                     item.put("ok", reply.ok).put("error", reply.error).put("code", reply.body.code)
                     reply.body.data?.let { item.put("data", it.hex()) }
                     reply.body.ints?.let { item.put("ints", it.joinToString(",")) }

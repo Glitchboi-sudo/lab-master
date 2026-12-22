@@ -9,8 +9,12 @@ Todos los cambios notables de Lab Master se documentan en este archivo. El forma
 ### Añadido
 - **`probe` (solo laboratorio)**: op del agente para sondear tecnologías del lector de tarjetas
   que la lista compartida no cubre: modos alternativos de `PICC_DETECT`, MIFARE Classic, VICC /
-  ISO 15693 y FeliCa. Recibe `{"steps":[{"cmd":<id POSIL>,"ints":[…] | "hex":"…","wait_ms":…,
-  "timeout_ms":…}, …]}` y los envía en una sola sesión POSIL con `PosilClient.labRequest`
+  ISO 15693 y FeliCa. Recibe `{"steps":[{"cmd":<id POSIL>,"preint":…,"ints":[…],"bytes":"<hex>",
+  "wait_ms":…,"timeout_ms":…}, …]}` (`preint` entero suelto, `ints` arreglo de enteros y `bytes`
+  hex se empaquetan en ese orden como argumentos del comando; `wait_ms` es la pausa previa y
+  `timeout_ms` la espera de la respuesta). El paso solo admite esos seis campos: se rechazan los
+  campos desconocidos, `wait_ms` fuera de 0..5000 ms y `timeout_ms` fuera de 100..10000 ms. Los
+  pasos se envían en una sola sesión POSIL con `PosilClient.labRequest`
   (`posil/PosilClient.kt`), que solo admite una lista blanca de ids de lector (`PROBE_IDS` en
   `AgentService`: PICC 64/65/67/68, M1/VICC/MIFARE 69–75, FeliCa 192–195, VICC_FM 196–199); los
   ids de PED/PIN/llaves se rechazan aquí y en `labRequest`. Ningún flujo de la app lo usa.
@@ -33,12 +37,15 @@ Todos los cambios notables de Lab Master se documentan en este archivo. El forma
   `rootd/simhelper/SimHelper.java` → `dist/simhelper.jar`): el agente reenvía a `labrootd`
   (`127.0.0.1:9092`), que ejecuta SimHelper por `app_process` como root y devuelve una línea JSON:
   estado de SIM, ICCID, IMSI, número, operador, tarjetas/suscripciones y los ficheros USIM curados
-  (6F07, 6F40, 6F7E, 6F61/62/63, 2FE2, 2F00…) leídos sobre un canal lógico USIM (TS 102 221; el
-  canal básico del módem no se toca), además de la prueba de AIDs (USIM/ISIM/CSIM/ISD). El helper
+  (6F07, 6F40, 6F7E, 6F61/62/63, 2FE2, 2F00…) leídos sobre un canal lógico USIM (TS 102 221; los
+  comandos propios no tocan el canal básico del módem), además de la prueba de AIDs
+  (USIM/ISIM/CSIM/ISD). El helper
   fija el singleton `TelephonyFrameworkInitializer`/`TelephonyServiceManager` (app_process no corre
   el bootstrap del SystemServer) y usa `ActivityThread.systemMain()`; `labrootd` lo lanza con
   `execv` sin shell, con `CLASSPATH=/data/local/tmp/lab/simhelper.jar`, y escribe la salida sin el
-  buffer de 4 KB de `send_line`. Solo lectura; no escribe ficheros ni applets de la SIM.
+  buffer de 4 KB de `send_line`. `info`/`dump`/`aids`/`read` solo leen; los comandos crudos
+  `apdu <hex>` (canal lógico USIM) y `raw <hex>` (canal básico, compartido con el módem) reenvían
+  la APDU sin filtro de instrucciones, así que pueden escribir en la SIM si se les pide.
 - `build.sh` compila `dist/simhelper.jar` (javac + d8 contra `android.jar`).
 
 ## [1.2.0] - 2026-12-21
@@ -53,8 +60,10 @@ Todos los cambios notables de Lab Master se documentan en este archivo. El forma
 - **SAM / PSAM (slots 1..4)**: bloque "SAM / PSAM" en el panel (PROBAR SAM 1..4 + consola de
   APDUs crudas al slot elegido) y `Sam.kt` (probe con SELECT_SLOT+DETECT+OPEN para ATR, sesión de
   APDUs con cierre y re-selección de slot 0).
-- **Agente**: ops `sams` (lista de slots con available/present/open/atr/note) y `sam`
-  (`slot`, `slot_params`, `apdus` → atr, lines, error); `icc` acepta `slot` y `slot_params`.
+- **Agente**: ops `sams` (lista de slots con available/present/open/atr/note), `sam`
+  (`slot`, `slot_params`, `apdus` → atr, lines, error) y `samopen` (`slot` 1..4 por omisión 1,
+  `slot_params` hex opcional; SELECT_SLOT + OPEN sin DETECT con `Sam.openOnly`, cierra y vuelve
+  al slot 0 → ok, slot, open, atr, note); `icc` acepta `slot` y `slot_params`.
 
 ## [1.1.1] - 2026-12-20
 

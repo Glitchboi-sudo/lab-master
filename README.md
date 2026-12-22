@@ -87,10 +87,10 @@ owned/lab terminals only.
 | **MODO LAB / NORMAL** | Un toque enciende o apaga todo el laboratorio | rootd para CA/frida |
 | **Proxy HTTP (MITM)** | `settings global http_proxy` → `127.0.0.1:8080` (`:0` para apagarlo); el proxy escucha en la PC (p. ej. `mitmproxy --listen-port 8080` + `adb reverse tcp:8080 tcp:8080`) | permiso `WRITE_SECURE_SETTINGS` |
 | **CA del sistema** | Tomas un certificado **PEM o DER**, lo instala como CA de confianza del sistema en `/system/etc/security/cacerts` y `/apex/com.android.conscrypt/cacerts` (tmpfs + namespaces de zygote, sin tocar `/system`) **y enciende el proxy con esa CA** | rootd |
-| **Agente POSIL** | Servicio TCP en `127.0.0.1:9091` (`adb forward tcp:9091 tcp:9091`) con JSON por línea: `status`, `sp`, `screen`, `icc`, `picc`, `msr`, `print`, `sams`, `sam` (`icc` acepta `slot`/`slot_params`), `probe` (solo laboratorio: lector FeliCa/VICC/MIFARE por lista blanca) y el puente con sesión `cardopen` / `cardapdu` / `cardclose` (ver abajo); `sim {cmd}` para la SIM/USIM (requiere `labrootd`), ver "SIM / USIM" | `posrelay` en la terminal / `labrootd` |
+| **Agente POSIL** | Servicio TCP en `127.0.0.1:9091` (`adb forward tcp:9091 tcp:9091`) con JSON por línea: `status`, `sp`, `screen`, `icc`, `picc`, `msr`, `print`, `sams`, `sam`, `samopen` (`icc` acepta `slot`/`slot_params`), `probe` (solo laboratorio: lector FeliCa/VICC/MIFARE por lista blanca) y el puente con sesión `cardopen` / `cardapdu` / `cardclose` (ver abajo); `sim {cmd}` para la SIM/USIM (requiere `labrootd`), ver "SIM / USIM" | `posrelay` en la terminal / `labrootd` |
 | **SIM / USIM** | `sim {cmd: "dump"\|"info"\|"aids [aid…]"\|"read <fid>"\|"apdu <hex>"\|"raw <hex>"}` → el agente lo reenvía a `labrootd` (`127.0.0.1:9092`) que ejecuta `SimHelper` por `app_process` como root y responde con el JSON (info + ficheros USIM + AIDs). Necesita `labrootd` arrancado y `/data/local/tmp/lab/simhelper.jar` (lo genera `build.sh` en `dist/`). La app que lo usa es **EMVy Controller TPV** (pantalla SIM / USIM) | `labrootd` (root) + TelephonyManager |
-| **Puente de tarjeta con sesión** | `cardopen {reader: "icc"\|"picc"\|"sam"\|"auto", wait_ms, allow_pin, slot, slot_params}` (`allow_pin` en icc/picc/auto habilita solo `00 20 00 80 08 <bloque>`) → `{ok, sid, atr}` o `{uid, type, atq, sak, ats}` (o `{reader:"msr", tracks}` con `auto`); `cardapdu {sid, apdus:[hex]}` → `{lines:[{req, rsp\|silent\|error}]}`; `cardclose {sid}`. Deja que apps no admitidas en `posrelay` (p. ej. **EMVy Controller TPV**) hagan exploración EMV adaptativa a través de Lab Master; el filtro de tarjetas (`Apdu.refusal`) sigue aplicando | `posrelay` en la terminal |
-| **SAM / PSAM (slots 1..4)** | Bloque en el panel: **PROBAR SAM 1..4** (SELECT_SLOT + DETECT + OPEN → ATR) y consola de **APDUs crudas** al slot elegido. Las APDUs van directas a la SAM (sin el filtro de tarjetas): una escritura puede cambiar sus claves/estado | `posrelay` en la terminal |
+| **Puente de tarjeta con sesión** | `cardopen {reader: "icc"\|"picc"\|"sam"\|"auto", wait_ms, allow_pin, slot, slot_params}` (`allow_pin` en icc/picc/auto habilita solo `00 20 00 80 08 <bloque>`) → `{ok, sid, reader, atr}` en chip/SAM, `{ok, sid, reader, type, uid, atqa, atqb, sak, ats}` en sin contacto (o `{ok, reader:"msr", tracks}` con `auto`); `cardapdu {sid, apdus:[hex]}` → `{lines:[{req, rsp\|silent\|error}]}`; `cardclose {sid}`. Deja que apps no admitidas en `posrelay` (p. ej. **EMVy Controller TPV**) hagan exploración EMV adaptativa a través de Lab Master; en las sesiones de tarjeta (`icc`, `picc`, `auto`) el filtro `Apdu.refusal` sigue aplicando en cada APDU, y la sesión `sam` va sin filtro igual que la op `sam` | `posrelay` en la terminal |
+| **SAM / PSAM (slots 1..4)** | Bloque en el panel: **PROBAR SAM 1..4** (SELECT_SLOT + DETECT + OPEN → ATR) y consola de **APDUs crudas** al slot elegido; en el agente, las ops `sams`, `sam` y `samopen` (SELECT_SLOT + OPEN sin DETECT → ATR), ver abajo. Las APDUs van directas a la SAM (sin el filtro de tarjetas): una escritura puede cambiar sus claves/estado | `posrelay` en la terminal |
 | **Frida server** | Arranca o detiene `/data/local/tmp/lab/frida-server -D` | rootd |
 | **Widgets del menú rápido** | 5 mosaicos (`TileService`) con estado en vivo: **Lab Master**, **Proxy**, **Agente**, **Frida** y **CA sistema** | — |
 
@@ -118,7 +118,7 @@ Descarga la última release (APK + `labrootd` para tu ABI) y:
 
 ```bash
 # 1. APK. El proxy necesita WRITE_SECURE_SETTINGS; el resto de toggles no piden permisos peligrosos.
-adb install LabMaster-1.4.0.apk
+adb install LabMaster-1.5.0.apk
 adb shell pm grant cc.lab217.labmaster android.permission.WRITE_SECURE_SETTINGS
 
 # 2. Daemon root (elige arm64-v8a o armeabi-v7a) + helper de SIM (opcional, para la op sim)
@@ -187,12 +187,12 @@ y enciende el proxy; al apagarlo desmonta la CA, apaga el proxy y reinicia zygot
 
 El agente habla JSON por línea en `127.0.0.1:9091` (`adb forward tcp:9091 tcp:9091`). Además de
 las operaciones de una sola vez (`status`, `sp`, `screen`, `icc`, `picc`, `msr`, `print`,
-`sams`, `sam`), mantiene sesiones de tarjeta y reenvía la SIM al daemon root:
+`sams`, `sam`, `samopen`), mantiene sesiones de tarjeta y reenvía la SIM al daemon root:
 
 ```jsonc
 // Puente de tarjeta: sirve a apps que la imagen no admite en posrelay
 {"op":"cardopen","reader":"picc","wait_ms":20000,"allow_pin":false}
-//   → {"ok":true,"sid":"…","type":66,"uid":"…","atqb":"…"} | {"ok":false,"error":"no_card"}
+//   → {"ok":true,"sid":"…","reader":"picc","type":66,"uid":"…","atqb":"…"} | {"ok":false,"error":"no_card"}
 {"op":"cardapdu","sid":"…","apdus":["00A404000E325041592E5359532E444446303100"]}
 //   → {"ok":true,"sid":"…","lines":[{"req":"00A404…","rsp":"6F…9000"}]}
 {"op":"cardclose","sid":"…"}
@@ -204,19 +204,35 @@ las operaciones de una sola vez (`status`, `sp`, `screen`, `icc`, `picc`, `msr`,
 
 - `reader` es `icc` (chip), `picc` (sin contacto), `sam` (`slot`, `slot_params`) o `auto`
   (sin contacto y banda en paralelo; una banda devuelve `{"reader":"msr","tracks":[…]}`).
+- `samopen` (fuera de sesión) abre una SAM/PSAM: `{"op":"samopen","slot":1,"slot_params":"…"}`
+  (`slot` 1..4 por omisión 1; `slot_params` hex opcional) hace `SELECT_SLOT` + `OPEN` **sin**
+  `DETECT` (`Sam.openOnly`), cierra la tarjeta y vuelve a seleccionar el slot 0 al terminar.
+  Responde `{"ok":true,"slot":…,"open":…,"atr":…,"note":…}`: `open:false` con el `note` explica
+  por qué no abrió (slot no disponible, `ICC_OPEN` con error). Es el camino para los lectores
+  PSAM que solo detectan después de `OPEN`; como `sam`, no pasa por `Apdu.refusal`.
 - `allow_pin: true` (en `icc`, `picc` o `auto`) habilita en esa sesión el **único** comando de PIN
   que el filtro de tarjetas admite: `VERIFY` offline en claro (`00 20 00 80 08 <bloque>`).
-  CHANGE/RESET de PIN, PIN cifrado, INTERNAL AUTHENTICATE y GENERATE AC siguen negados.
+  CHANGE/RESET de PIN, PIN cifrado, INTERNAL AUTHENTICATE y GENERATE AC siguen negados. En una
+  sesión `sam` `allow_pin` no aplica: la SAM nunca admite el patrón de PIN.
 - `sim` responde con el JSON del helper: estado de SIM, ICCID, IMSI, número, operador,
   tarjetas/suscripciones, ficheros USIM (FCP + datos/registros) y sondeo de AIDs. El agente
   reenvía el comando a `labrootd` (`127.0.0.1:9092`), que ejecuta `SimHelper` por `app_process`
   como root. Si `labrootd` no está arrancado la op responde `{"ok":false,"error":"labrootd no
-  responde…"}`.
+  responde…"}`. `info`, `dump`, `aids` y `read` solo leen; `apdu` y `raw` mandan la APDU tal cual
+  (ver "Seguridad y alcance").
 - `probe` (solo laboratorio): `{"op":"probe","steps":[{"cmd":65,"ints":[0],"wait_ms":500},{"cmd":193,"timeout_ms":1000}]}`
   envía en una sola sesión POSIL los ids de lector indicados (PICC 64/65/67/68, M1/VICC/MIFARE
   69–75, FeliCa 192–195, VICC_FM 196–199 — lista blanca `PROBE_IDS`) para sondear tecnologías
-  que la lista compartida del cliente POSIL no cubre. Los ids de PED/PIN/llaves se rechazan en el
-  agente y en `PosilClient.labRequest`; ningún flujo de la app lo usa.
+  que la lista compartida del cliente POSIL no cubre. Cada paso lleva `cmd` (obligatorio) y,
+  opcionalmente, los argumentos POSIL en este orden: `preint` (entero suelto), `ints` (arreglo
+  de enteros) y `bytes` (hex); además `wait_ms` (pausa antes de enviar, 0..5000 ms; omisión 0) y
+  `timeout_ms` (espera de la respuesta, 100..10000 ms; omisión 5000). Cada paso solo admite esos
+  seis campos: el agente rechaza campos desconocidos (con error `unknown step field: …`), los
+  valores fuera de rango y los `cmd` que no están en `PROBE_IDS`.
+  Responde `{"ok":true,"steps":[{"cmd":…,"ok":…,"error":…,"code":…,"data":"…","ints":"…","ms":…}]}`
+  (un elemento por paso, con `data` en hex si la respuesta trae bytes e `ints` como
+  `"a,b,c"`). Los ids de PED/PIN/llaves se rechazan en el agente y en `PosilClient.labRequest`;
+  ningún flujo de la app lo usa.
 - La app de referencia de este protocolo es **EMVy Controller TPV** (`cc.lab217.emvy`).
 
 ## La CA elegida y el proxy
@@ -246,17 +262,25 @@ CA de laboratorio solo debe usarse en equipos de prueba.
   dispositivo mientras esté activa. Usa una CA dedicada de laboratorio.
 - El agente POSIL solo expone lo que permite el cliente compartido: PIN, PED y llaves quedan
   fuera. Aun así trátalo como material sensible.
-- **Puente de tarjeta**: aplica el mismo filtro `Apdu.refusal` (`posil/Cards.kt`) en cada APDU.
-  `allow_pin` solo deja pasar el `VERIFY` offline en claro (`00 20 00 80 08 <bloque>`) en una
-  sesión de tarjeta (chip o sin contacto); cada intento fallido lo consume la tarjeta (3 fallos
-  bloquean el PIN). Las respuestas y pistas nunca se registran.
+- **Puente de tarjeta**: en las sesiones de tarjeta (`icc`, `picc`, `auto`) aplica el mismo filtro
+  `Apdu.refusal` (`posil/Cards.kt`) en cada APDU. `allow_pin` solo deja pasar el `VERIFY` offline
+  en claro (`00 20 00 80 08 <bloque>`) en una sesión de tarjeta (chip o sin contacto); cada
+  intento fallido lo consume la tarjeta (3 fallos bloquean el PIN). Una sesión `sam` no pasa por
+  ese filtro (es administración de la SAM, igual que la op `sam`) y nunca admite `allow_pin`.
+  Las respuestas y pistas nunca se registran.
 - **`probe`**: es una llave de laboratorio explícita; solo acepta los ids de lector de su lista
   blanca (`PROBE_IDS`) y nunca ids de PED/PIN/llaves. No se usa desde las operaciones normales del
-  agente; úsalo solo con tarjetas propias (algunos comandos de lector pueden alterar una tarjeta).
+  agente. La lista incluye los ids 69–75 de MIFARE Classic (autenticación, lectura, **escritura**
+  y operación), así que un paso `probe` puede **escribir o modificar** una tarjeta MIFARE: úsalo
+  solo con tarjetas propias.
 - **`sim`**: lo ejecuta `labrootd` como root lanzando `SimHelper` (`app_process`), que usa
-  `TelephonyManager` y un canal lógico USIM (TS 102 221) en **solo lectura**; no escribe ficheros
-  ni applets de la SIM. Como el resto de `labrootd`, no autentica: cualquier app local puede
-  pedírselo mientras corra.
+  `TelephonyManager` y un canal lógico USIM (TS 102 221) con AID `A0000000871002`. Sus comandos
+  propios (`info`, `dump`, `aids`, `read`) solo leen ficheros de la SIM; pero `apdu <hex>` y
+  `raw <hex>` mandan la APDU tal cual la escribas, sin filtro de instrucciones (podría escribir
+  un fichero, lanzar un `VERIFY` y gastar intentos de PIN, o un `STORE DATA`), y `raw` usa el
+  canal básico compartido con el módem. Trátalo como escritura posible: úsalo solo con SIM
+  propias. Como el resto de `labrootd`, no autentica: cualquier app local puede pedírselo
+  mientras corra.
 - **Sockets SAM/PSAM (slots 1..4)**: las APDUs de `sam`/`icc --slot` no pasan por el filtro de
   tarjetas de pago (la SAM es el módulo de seguridad del terminal y administrarla requiere
   comandos que ese filtro bloquearía). Envía solo comandos que conozcas: una escritura puede
@@ -282,15 +306,22 @@ instalado en la máquina y fallar por licencias.
 `./build.sh` deja en `dist/`:
 
 ```
-LabMaster-1.4.0.apk                 APK release (firmada con la llave debug estándar)
-LabMaster-1.4.0-debug.apk           APK debug
+LabMaster-1.5.0.apk                 APK release (firmada con la llave debug estándar)
+LabMaster-1.5.0-debug.apk           APK debug
 labrootd-arm64-v8a / rootdctl-arm64-v8a
 labrootd-armeabi-v7a / rootdctl-armeabi-v7a
 simhelper.jar                       helper root de SIM/USIM (java → dex con d8, para app_process)
 ```
 
-- La release va firmada con la **llave debug** para que cualquiera pueda reconstruir la misma
-  APK. Para tienda, genera tu `keystore` y configura `signingConfigs` en `app/build.gradle.kts`.
+- La release va firmada con la **llave debug** para que cualquiera pueda reconstruir e instalar su
+  propia APK. Para tienda, genera tu `keystore` y configura `signingConfigs` en
+  `app/build.gradle.kts`.
+- **El APK no es bit-reproducible**: un rebuild desde un clon limpio (otra ruta, otro JDK/SDK o
+  simplemente otra corrida) da un APK de otro tamaño y otro hash. La firma debug solo garantiza
+  que cualquiera puede generar e instalar una APK equivalente, no idéntica.
+- `dist/SHA256SUMS` aplica solo a los assets publicados en la release (APK release, `labrootd` y
+  `rootdctl` de las dos ABI, y `simhelper.jar`); no incluye el APK debug y ni `build.sh` ni el CI
+  lo generan, así que los hashes de una compilación local no tienen por qué coincidir.
 - Los binarios del daemon usan el wrapper `*-clang` de API más alto del NDK (API 35): con API 21
   el linker de Android 15 rechaza el ejecutable ARM64 por alineación del segmento TLS (8 en vez
   de 64).

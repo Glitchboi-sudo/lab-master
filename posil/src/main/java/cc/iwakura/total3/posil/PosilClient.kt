@@ -140,6 +140,23 @@ class PosilClient(input: InputStream, private val output: OutputStream) : Closea
         request(Posil.SCREEN_STATE, ParcelOut().ints(1).toByteArray(), 3_000)
     }
 
+    /**
+     * Lab-only escape hatch for POSIL ids outside the shared allow-list (card-reader probing for
+     * technologies the shipped app does not cover: FeliCa, VICC, MIFARE, alternate DETECT modes).
+     * The caller enforces which ids are admitted; PED/PIN/key ids never are. Never use this from a
+     * card-reading flow that could touch a card.
+     */
+    fun labRequest(cmd: Int, args: ByteArray = ByteArray(0), timeoutMs: Long = 5_000): Reply {
+        if (cmd in PED_IDS) throw PosilException(PosilException.Reason.REFUSED, "command $cmd is PED/PIN/key")
+        if (closed) throw PosilException(PosilException.Reason.DISCONNECTED, failure ?: "connection closed")
+        val (serial, waiting) = send(cmd, args)
+        val arrived = waiting.done.await(timeoutMs, TimeUnit.MILLISECONDS)
+        waiting.reply?.let { return it }
+        pending.remove(serial)
+        if (!arrived) throw PosilException(PosilException.Reason.TIMEOUT, "no reply to command $cmd in $timeoutMs ms")
+        throw PosilException(PosilException.Reason.DISCONNECTED, failure ?: "connection closed")
+    }
+
     /** Sends one request and waits for its reply. */
     fun request(cmd: Int, args: ByteArray = ByteArray(0), timeoutMs: Long = 5_000): Reply {
         Posil.refusal(cmd, args)?.let { throw PosilException(PosilException.Reason.REFUSED, it) }
@@ -201,6 +218,13 @@ class PosilClient(input: InputStream, private val output: OutputStream) : Closea
     }
 
     private companion object {
+        /** PED / PIN / key / emulation ids: never sent by [labRequest]. */
+        val PED_IDS = setOf(
+            63, 86, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143,
+            144, 145, 146, 147, 148, 149, 151, 152, 155, 157, 241, 65528, 65529, 65530, 65531, 65533,
+            65534, 65535,
+        )
+
         /** Process-wide, random 30-bit start, never reused; the relay reserves 0x7F000000..0x7F00FFFF. */
         val serials = AtomicInteger(Random.nextInt(1, 1 shl 30))
 

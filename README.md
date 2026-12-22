@@ -38,8 +38,12 @@ toggle an HTTP MITM proxy, a local POSIL agent for the card readers/printer, fri
 system-wide CA that you pick from a PEM/DER file (installed through a small root daemon, `labrootd`,
 using tmpfs mounts + zygote mount namespaces). Five toggleable Quick Settings tiles mirror the
 panel. The APK is device-agnostic; the POSIL agent needs the terminal's `posrelay` service. Build
-with `./build.sh`; releases ship the APK plus static `labrootd`/`rootdctl` for arm64-v8a and
-armeabi-v7a. License: GPL-3.0-or-later. For owned/lab terminals only.
+with `./build.sh`; releases ship the APK, static `labrootd`/`rootdctl` for arm64-v8a and
+armeabi-v7a and `simhelper.jar`. The agent also exposes a session-based card bridge
+(`cardopen`/`cardapdu`/`cardclose`, with a single narrow `allow_pin` exception for offline
+plaintext VERIFY) for apps the image does not admit to `posrelay`, SAM/PSAM socket access, and a
+root SIM/USIM helper (`sim` → `labrootd` → `simhelper.jar`). License: GPL-3.0-or-later. For
+owned/lab terminals only.
 </details>
 
 ---
@@ -83,7 +87,10 @@ armeabi-v7a. License: GPL-3.0-or-later. For owned/lab terminals only.
 | **MODO LAB / NORMAL** | Un toque enciende o apaga todo el laboratorio | rootd para CA/frida |
 | **Proxy HTTP (MITM)** | `settings global http_proxy` → `127.0.0.1:8080` (`:0` para apagarlo); el proxy escucha en la PC (p. ej. `mitmproxy --listen-port 8080` + `adb reverse tcp:8080 tcp:8080`) | permiso `WRITE_SECURE_SETTINGS` |
 | **CA del sistema** | Tomas un certificado **PEM o DER**, lo instala como CA de confianza del sistema en `/system/etc/security/cacerts` y `/apex/com.android.conscrypt/cacerts` (tmpfs + namespaces de zygote, sin tocar `/system`) **y enciende el proxy con esa CA** | rootd |
-| **Agente POSIL** | Servicio TCP en `127.0.0.1:9091` (`adb forward tcp:9091 tcp:9091`) con JSON por línea: `status`, `sp`, `screen`, `icc`, `picc`, `msr`, `print` | `posrelay` en la terminal |
+| **Agente POSIL** | Servicio TCP en `127.0.0.1:9091` (`adb forward tcp:9091 tcp:9091`) con JSON por línea: `status`, `sp`, `screen`, `icc`, `picc`, `msr`, `print`, `sams`, `sam` (`icc` acepta `slot`/`slot_params`), `probe` (solo laboratorio: lector FeliCa/VICC/MIFARE por lista blanca) y el puente con sesión `cardopen` / `cardapdu` / `cardclose` (ver abajo); `sim {cmd}` para la SIM/USIM (requiere `labrootd`), ver "SIM / USIM" | `posrelay` en la terminal / `labrootd` |
+| **SIM / USIM** | `sim {cmd: "dump"\|"info"\|"aids [aid…]"\|"read <fid>"\|"apdu <hex>"\|"raw <hex>"}` → el agente lo reenvía a `labrootd` (`127.0.0.1:9092`) que ejecuta `SimHelper` por `app_process` como root y responde con el JSON (info + ficheros USIM + AIDs). Necesita `labrootd` arrancado y `/data/local/tmp/lab/simhelper.jar` (lo genera `build.sh` en `dist/`). La app que lo usa es **EMVy Controller TPV** (pantalla SIM / USIM) | `labrootd` (root) + TelephonyManager |
+| **Puente de tarjeta con sesión** | `cardopen {reader: "icc"\|"picc"\|"sam"\|"auto", wait_ms, allow_pin, slot, slot_params}` (`allow_pin` en icc/picc/auto habilita solo `00 20 00 80 08 <bloque>`) → `{ok, sid, atr}` o `{uid, type, atq, sak, ats}` (o `{reader:"msr", tracks}` con `auto`); `cardapdu {sid, apdus:[hex]}` → `{lines:[{req, rsp\|silent\|error}]}`; `cardclose {sid}`. Deja que apps no admitidas en `posrelay` (p. ej. **EMVy Controller TPV**) hagan exploración EMV adaptativa a través de Lab Master; el filtro de tarjetas (`Apdu.refusal`) sigue aplicando | `posrelay` en la terminal |
+| **SAM / PSAM (slots 1..4)** | Bloque en el panel: **PROBAR SAM 1..4** (SELECT_SLOT + DETECT + OPEN → ATR) y consola de **APDUs crudas** al slot elegido. Las APDUs van directas a la SAM (sin el filtro de tarjetas): una escritura puede cambiar sus claves/estado | `posrelay` en la terminal |
 | **Frida server** | Arranca o detiene `/data/local/tmp/lab/frida-server -D` | rootd |
 | **Widgets del menú rápido** | 5 mosaicos (`TileService`) con estado en vivo: **Lab Master**, **Proxy**, **Agente**, **Frida** y **CA sistema** | — |
 
@@ -100,6 +107,8 @@ terminal son los servicios POSIL que exponga su firmware (`posrelay`), y solo el
   dispositivo para hacerlo todo localmente).
 - `labrootd` estático corriendo como root en `/data/local/tmp/lab/labrootd` (ARM64 y ARMv7 en
   Releases).
+- Opcional: `simhelper.jar` en `/data/local/tmp/lab/simhelper.jar` para la op `sim` (SIM/USIM);
+  lo genera `build.sh` y va incluido en cada release.
 - Opcional: `posrelay` para las operaciones de lector/impresora del agente.
 - Opcional: `/data/local/tmp/lab/frida-server` (ARM64) para el toggle de Frida.
 
@@ -109,13 +118,15 @@ Descarga la última release (APK + `labrootd` para tu ABI) y:
 
 ```bash
 # 1. APK. El proxy necesita WRITE_SECURE_SETTINGS; el resto de toggles no piden permisos peligrosos.
-adb install LabMaster-1.1.1.apk
+adb install LabMaster-1.4.0.apk
 adb shell pm grant cc.lab217.labmaster android.permission.WRITE_SECURE_SETTINGS
 
-# 2. Daemon root (elige arm64-v8a o armeabi-v7a)
+# 2. Daemon root (elige arm64-v8a o armeabi-v7a) + helper de SIM (opcional, para la op sim)
 adb push labrootd-arm64-v8a /data/local/tmp/lab/labrootd
 adb push rootdctl-arm64-v8a /data/local/tmp/lab/rootdctl
+adb push simhelper.jar /data/local/tmp/lab/simhelper.jar
 adb shell chmod 755 /data/local/tmp/lab/labrootd /data/local/tmp/lab/rootdctl
+adb shell chmod 644 /data/local/tmp/lab/simhelper.jar
 
 # 3. Arrancarlo como root
 #    a) si hay adb root:
@@ -172,6 +183,42 @@ El mosaico **Lab Master** considera activo el lab si cualquiera de las piezas es
 alterna entre LAB y NORMAL. El mosaico **CA sistema** instala la CA elegida en la app (si la hay)
 y enciende el proxy; al apagarlo desmonta la CA, apaga el proxy y reinicia zygote.
 
+### Agente POSIL: puente de tarjeta y SIM/USIM
+
+El agente habla JSON por línea en `127.0.0.1:9091` (`adb forward tcp:9091 tcp:9091`). Además de
+las operaciones de una sola vez (`status`, `sp`, `screen`, `icc`, `picc`, `msr`, `print`,
+`sams`, `sam`), mantiene sesiones de tarjeta y reenvía la SIM al daemon root:
+
+```jsonc
+// Puente de tarjeta: sirve a apps que la imagen no admite en posrelay
+{"op":"cardopen","reader":"picc","wait_ms":20000,"allow_pin":false}
+//   → {"ok":true,"sid":"…","type":66,"uid":"…","atqb":"…"} | {"ok":false,"error":"no_card"}
+{"op":"cardapdu","sid":"…","apdus":["00A404000E325041592E5359532E444446303100"]}
+//   → {"ok":true,"sid":"…","lines":[{"req":"00A404…","rsp":"6F…9000"}]}
+{"op":"cardclose","sid":"…"}
+// SIM/USIM por root (requiere labrootd + simhelper.jar)
+{"op":"sim","cmd":"dump"}            // info + ficheros USIM curados + AIDs
+{"op":"sim","cmd":"info"} | {"op":"sim","cmd":"aids"} | {"op":"sim","cmd":"read 6F07"}
+{"op":"sim","cmd":"apdu 00A4000C027FFF"}
+```
+
+- `reader` es `icc` (chip), `picc` (sin contacto), `sam` (`slot`, `slot_params`) o `auto`
+  (sin contacto y banda en paralelo; una banda devuelve `{"reader":"msr","tracks":[…]}`).
+- `allow_pin: true` (en `icc`, `picc` o `auto`) habilita en esa sesión el **único** comando de PIN
+  que el filtro de tarjetas admite: `VERIFY` offline en claro (`00 20 00 80 08 <bloque>`).
+  CHANGE/RESET de PIN, PIN cifrado, INTERNAL AUTHENTICATE y GENERATE AC siguen negados.
+- `sim` responde con el JSON del helper: estado de SIM, ICCID, IMSI, número, operador,
+  tarjetas/suscripciones, ficheros USIM (FCP + datos/registros) y sondeo de AIDs. El agente
+  reenvía el comando a `labrootd` (`127.0.0.1:9092`), que ejecuta `SimHelper` por `app_process`
+  como root. Si `labrootd` no está arrancado la op responde `{"ok":false,"error":"labrootd no
+  responde…"}`.
+- `probe` (solo laboratorio): `{"op":"probe","steps":[{"cmd":65,"ints":[0],"wait_ms":500},{"cmd":193,"timeout_ms":1000}]}`
+  envía en una sola sesión POSIL los ids de lector indicados (PICC 64/65/67/68, M1/VICC/MIFARE
+  69–75, FeliCa 192–195, VICC_FM 196–199 — lista blanca `PROBE_IDS`) para sondear tecnologías
+  que la lista compartida del cliente POSIL no cubre. Los ids de PED/PIN/llaves se rechazan en el
+  agente y en `PosilClient.labRequest`; ningún flujo de la app lo usa.
+- La app de referencia de este protocolo es **EMVy Controller TPV** (`cc.lab217.emvy`).
+
 ## La CA elegida y el proxy
 
 1. **ELEGIR CERTIFICADO…** abre el selector de Android y acepta `.pem`, `.crt`, `.cer` o DER. La
@@ -199,6 +246,21 @@ CA de laboratorio solo debe usarse en equipos de prueba.
   dispositivo mientras esté activa. Usa una CA dedicada de laboratorio.
 - El agente POSIL solo expone lo que permite el cliente compartido: PIN, PED y llaves quedan
   fuera. Aun así trátalo como material sensible.
+- **Puente de tarjeta**: aplica el mismo filtro `Apdu.refusal` (`posil/Cards.kt`) en cada APDU.
+  `allow_pin` solo deja pasar el `VERIFY` offline en claro (`00 20 00 80 08 <bloque>`) en una
+  sesión de tarjeta (chip o sin contacto); cada intento fallido lo consume la tarjeta (3 fallos
+  bloquean el PIN). Las respuestas y pistas nunca se registran.
+- **`probe`**: es una llave de laboratorio explícita; solo acepta los ids de lector de su lista
+  blanca (`PROBE_IDS`) y nunca ids de PED/PIN/llaves. No se usa desde las operaciones normales del
+  agente; úsalo solo con tarjetas propias (algunos comandos de lector pueden alterar una tarjeta).
+- **`sim`**: lo ejecuta `labrootd` como root lanzando `SimHelper` (`app_process`), que usa
+  `TelephonyManager` y un canal lógico USIM (TS 102 221) en **solo lectura**; no escribe ficheros
+  ni applets de la SIM. Como el resto de `labrootd`, no autentica: cualquier app local puede
+  pedírselo mientras corra.
+- **Sockets SAM/PSAM (slots 1..4)**: las APDUs de `sam`/`icc --slot` no pasan por el filtro de
+  tarjetas de pago (la SAM es el módulo de seguridad del terminal y administrarla requiere
+  comandos que ese filtro bloquearía). Envía solo comandos que conozcas: una escritura puede
+  cambiar claves o estado de la SAM. En la unidad de lab, los slots 1 y 2 detectan tarjeta; ICC_OPEN devuelve 0xF7C4.
 - La app no envía nada a internet por sí misma.
 
 Detalles y reporte de vulnerabilidades: [SECURITY.md](SECURITY.md).
@@ -209,16 +271,22 @@ Requisitos: JDK 17, Android SDK (platform 36, build-tools 36.0.0) y NDK r27.
 
 ```bash
 ./gradlew testDebugUnitTest   # pruebas de host: CaCertTest (3)
-./build.sh                    # tests + APK debug/release + labrootd/rootdctl arm64 y armv7
+./build.sh                    # tests + APK debug/release + labrootd/rootdctl arm64/armv7 + simhelper.jar
 ```
+
+Si tu shell trae otro `JAVA_HOME` (p. ej. JDK 21), fíjalo a JDK 17 y exporta tu SDK con las
+licencias aceptadas antes de compilar (`JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+ANDROID_HOME=$HOME/Android/Sdk ./build.sh`); con otra versión Gradle puede resolver otro SDK
+instalado en la máquina y fallar por licencias.
 
 `./build.sh` deja en `dist/`:
 
 ```
-LabMaster-1.1.1.apk                 APK release (firmada con la llave debug estándar)
-LabMaster-1.1.1-debug.apk           APK debug
+LabMaster-1.4.0.apk                 APK release (firmada con la llave debug estándar)
+LabMaster-1.4.0-debug.apk           APK debug
 labrootd-arm64-v8a / rootdctl-arm64-v8a
 labrootd-armeabi-v7a / rootdctl-armeabi-v7a
+simhelper.jar                       helper root de SIM/USIM (java → dex con d8, para app_process)
 ```
 
 - La release va firmada con la **llave debug** para que cualquiera pueda reconstruir la misma
@@ -237,13 +305,19 @@ app/                  APK (Kotlin, sin AndroidX; minSdk 35)
   Lab.kt              lógica compartida por el panel y los widgets (rootd, proxy, agente, CA)
   CaCert.kt           PEM/DER → <subject_hash_old>.0 (MD5 del subject DER, primeros 4 bytes LE)
   Tiles.kt            5 TileService: Lab Master, Proxy, Agente, Frida, CA sistema
-  AgentService.kt     agente POSIL en 127.0.0.1:9091 (lectores ICC/PICC/MSR, impresora, pantalla)
+  AgentService.kt     agente POSIL en 127.0.0.1:9091 (lectores ICC/PICC/MSR, impresora, pantalla,
+                      SAM, op sim, impresión)
+  CardBridge.kt       puente de tarjeta con sesión (cardopen/cardapdu/cardclose) y allow_pin
+  Sam.kt              sockets SAM/PSAM: probe (SELECT_SLOT/DETECT/OPEN) y APDU crudo
   src/test/           CaCertTest (JVM)
   res/drawable/       iconos de mosaicos + icono de la app
-posil/                cliente POSIL vendorizado (Kotlin puro, GPL-3.0, de psyrax/total3-apps)
+posil/                cliente POSIL vendorizado (Kotlin puro, GPL-3.0, de psyrax/total3-apps;
+                      labRequest de laboratorio y readIfPresent con slot/slot_params)
 rootd/
-  labrootd.c          daemon root: status, ca add/list/clear/on/off, frida on/off
+  labrootd.c          daemon root: status, ca add/list/clear/on/off, frida on/off, sim (SimHelper)
   rootdctl.c          cliente de línea de comandos para depurar
+  simhelper/SimHelper.java  helper root de SIM/USIM (TelephonyManager + canal lógico USIM,
+                            lanzado por labrootd con app_process; build.sh lo compila a simhelper.jar)
 docs/                 banner.svg, screenshots/
 build.sh              APK + daemon estático para arm64-v8a y armeabi-v7a
 ```
@@ -261,6 +335,7 @@ ca clear                     → ok cleared=<n>
 ca on                        → ok ca=1 count=<n>   (monta fábrica + /data/local/tmp/lab/cacerts)
 ca off                       → ok ca=0 ... restarting-zygote
 frida on | frida off         → ok frida=<pid>
+sim <args...>                → <json de SimHelper> (una línea; ver "SIM / USIM")
 ```
 
 `labrootd` lleva incrustado el script de instalación de la CA (lo escribe en
@@ -273,7 +348,12 @@ debe cumplir `^[0-9a-f]{8}\.[0-9]$` porque `TrustedCertificateStore` ignora cual
   script de CA tiene fallback a `/system/etc/security/cacerts`).
 - `ca on`/`ca off` requieren root y reinician zygote al apagar; las apps se cierran.
 - El agente POSIL depende de que exista `posrelay` en la terminal.
-- La carpeta de trabajo del daemon es fija: `/data/local/tmp/lab`.
+- La carpeta de trabajo del daemon es fija: `/data/local/tmp/lab` (incluye `simhelper.jar`).
+- El puente de tarjeta mantiene la conexión POSIL y la tarjeta abiertas entre peticiones; cerrar
+  el agente (o `cardclose`) libera las sesiones. Un chip que no contesta devuelve `ICC_OPEN`
+  (observado `0xF7C4` en la unidad de lab).
+- La op `sim` necesita `labrootd` arrancado y `simhelper.jar`; con el PIN de la SIM activo o sin
+  SIM el helper lo reporta en el JSON (no introduce PIN ni PUK).
 - `cmd statusbar click-tile` puede ser intermitente en algunas imágenes; el toque real en el
   mosaico es el camino soportado.
 

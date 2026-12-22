@@ -9,9 +9,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.util.TypedValue
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -34,6 +36,9 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var caChosen: TextView
     private lateinit var caAction: Button
+    private lateinit var samStatus: TextView
+    private lateinit var samSlotIn: EditText
+    private lateinit var samApduIn: EditText
     private val status = mutableMapOf<String, TextView>()
     private var state: LabState? = null
     private var fetching = false
@@ -201,6 +206,36 @@ class MainActivity : Activity() {
         ca.addView(caRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         add(ca, bottom = 10)
 
+        // SAM / PSAM sockets (slots 1..4): probe, ATR and raw APDU console.
+        val sam = block()
+        sam.addView(label("SAM / PSAM (slots 1..4)", 14f, textCol, bold = true))
+        sam.addView(label("Detecta, abre (ATR) y envía APDUs crudas al socket SAM/PSAM. En esta unidad los slots 1 y 2 reportan tarjeta presente; ICC_OPEN devuelve 0xF7C4. Las APDUs van directo a la SAM: una escritura puede cambiar sus claves o su estado.", 10f, muted, mono = true).apply { setPadding(0, dp(4), 0, dp(6)) })
+        samStatus = label("SAM: sin probar", 11f, textCol, mono = true)
+        sam.addView(samStatus, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
+        val samInputs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun input(hint: String, text: String, weight: Float): EditText = EditText(this).apply {
+            this.hint = hint
+            setText(text)
+            setTextColor(textCol)
+            setHintTextColor(muted)
+            setBackgroundColor(panel)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        samSlotIn = input("slot", "1", 1f).apply { inputType = InputType.TYPE_CLASS_NUMBER }
+        samApduIn = input("APDU hex (varias separadas por espacio)", "", 4f)
+        samInputs.addView(samSlotIn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+        samInputs.addView(samApduIn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 4f))
+        sam.addView(samInputs, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        val samRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val samProbe = action("PROBAR SAM 1..4", false) { probeSams() }
+        val samSend = action("ENVIAR APDU", true) { sendSamApdu() }
+        samRow.addView(samProbe, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+        samRow.addView(samSend, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        sam.addView(samRow)
+        add(sam, bottom = 10)
+
         // Quick settings widgets
         val widgets = block()
         widgets.addView(label("WIDGETS DEL MENÚ RÁPIDO", 14f, textCol, bold = true))
@@ -327,6 +362,43 @@ class MainActivity : Activity() {
             val lines = if (on) Lab.masterOn(this) else Lab.masterOff(this)
             lines.forEach { log(it) }
             ui { refresh() }
+        }
+    }
+
+    private fun probeSams() {
+        log("SAM: probando slots 1..4…")
+        exec.execute {
+            val text = try {
+                Sam.probeAll().joinToString("\n") { s -> "slot ${s.n}: ${s.note}" }
+            } catch (e: Exception) {
+                "SAM: error ${e.message ?: e.javaClass.simpleName}"
+            }
+            ui { samStatus.text = text }
+            log(text.lineSequence().firstOrNull() ?: "SAM: sin resultado")
+        }
+    }
+
+    private fun sendSamApdu() {
+        val slot = samSlotIn.text.toString().trim().toIntOrNull() ?: 1
+        val cmds = samApduIn.text.toString().split(' ', ',', ';').map { it.trim() }.filter { it.isNotEmpty() }
+        if (cmds.isEmpty()) {
+            log("SAM: escribe una APDU en hex")
+            return
+        }
+        log("SAM $slot: ${cmds.size} APDU…")
+        exec.execute {
+            val text = try {
+                val r = Sam.transact(slot, cmds)
+                val sb = StringBuilder()
+                if (r.atr.isNotEmpty()) sb.append("ATR ").append(r.atr).append("\n")
+                for (l in r.lines) sb.append(l.req).append("  →  ").append(l.rsp).append("\n")
+                if (r.error != null) sb.append("error: ").append(r.error)
+                sb.toString().trim()
+            } catch (e: Exception) {
+                "SAM: error ${e.message ?: e.javaClass.simpleName}"
+            }
+            ui { samStatus.text = text }
+            log("SAM $slot: " + (text.lineSequence().firstOrNull() ?: "sin resultado"))
         }
     }
 

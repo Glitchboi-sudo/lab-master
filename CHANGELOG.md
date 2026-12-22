@@ -4,6 +4,58 @@ Todos los cambios notables de Lab Master se documentan en este archivo. El forma
 [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el versionado es
 [SemVer](https://semver.org/lang/es/).
 
+## [1.5.0] - 2026-12-21
+
+### Añadido
+- **`probe` (solo laboratorio)**: op del agente para sondear tecnologías del lector de tarjetas
+  que la lista compartida no cubre: modos alternativos de `PICC_DETECT`, MIFARE Classic, VICC /
+  ISO 15693 y FeliCa. Recibe `{"steps":[{"cmd":<id POSIL>,"ints":[…] | "hex":"…","wait_ms":…,
+  "timeout_ms":…}, …]}` y los envía en una sola sesión POSIL con `PosilClient.labRequest`
+  (`posil/PosilClient.kt`), que solo admite una lista blanca de ids de lector (`PROBE_IDS` en
+  `AgentService`: PICC 64/65/67/68, M1/VICC/MIFARE 69–75, FeliCa 192–195, VICC_FM 196–199); los
+  ids de PED/PIN/llaves se rechazan aquí y en `labRequest`. Ningún flujo de la app lo usa.
+- `Icc.readIfPresent` acepta `slot`/`slot_params` (op `icc` con `slot`/`slot_params`) y vuelve a
+  seleccionar el slot 0 al terminar una sesión sobre un socket SAM.
+
+## [1.4.0] - 2026-12-21
+
+### Añadido
+- **`allow_pin` en sesiones sin contacto y `auto`**: `cardopen {reader: "picc"|"auto", allow_pin: true}`
+  habilita en la sesión el único patrón de PIN que el gate permite: `VERIFY` offline en claro
+  (`00 20 00 80 08 <bloque>`). Antes solo lo admitía el chip (`icc`). Para el flujo «autorizar con
+  NIP» de EMVy Controller TPV (VERIFY + relectura profunda de la app en la misma sesión, solo
+  lectura). CHANGE/RESET de PIN, PIN cifrado, INTERNAL AUTHENTICATE y GENERATE AC siguen negados.
+
+## [1.3.0] - 2026-12-21
+
+### Añadido
+- **SIM / USIM por root** (`sim` en el agente + comando `sim <cmd>` en `labrootd` +
+  `rootd/simhelper/SimHelper.java` → `dist/simhelper.jar`): el agente reenvía a `labrootd`
+  (`127.0.0.1:9092`), que ejecuta SimHelper por `app_process` como root y devuelve una línea JSON:
+  estado de SIM, ICCID, IMSI, número, operador, tarjetas/suscripciones y los ficheros USIM curados
+  (6F07, 6F40, 6F7E, 6F61/62/63, 2FE2, 2F00…) leídos sobre un canal lógico USIM (TS 102 221; el
+  canal básico del módem no se toca), además de la prueba de AIDs (USIM/ISIM/CSIM/ISD). El helper
+  fija el singleton `TelephonyFrameworkInitializer`/`TelephonyServiceManager` (app_process no corre
+  el bootstrap del SystemServer) y usa `ActivityThread.systemMain()`; `labrootd` lo lanza con
+  `execv` sin shell, con `CLASSPATH=/data/local/tmp/lab/simhelper.jar`, y escribe la salida sin el
+  buffer de 4 KB de `send_line`. Solo lectura; no escribe ficheros ni applets de la SIM.
+- `build.sh` compila `dist/simhelper.jar` (javac + d8 contra `android.jar`).
+
+## [1.2.0] - 2026-12-21
+
+### Añadido
+- **Puente de tarjeta con sesión en el agente** (`CardBridge.kt`): `cardopen` (icc/picc/sam/auto),
+  `cardapdu` y `cardclose`. Mantiene abierta la conexión POSIL y la tarjeta entre peticiones para
+  que una app en `untrusted_app` (sin acceso a `posrelay`) haga exploración EMV adaptativa a
+  través de Lab Master; el filtro `Apdu.refusal` de tarjetas sigue vigente (PIN y GENERATE AC
+  negados; VERIFY offline en claro en el chip con `allow_pin`). `auto` abre sin contacto y banda
+  en paralelo, igual que el escaneo de Sigint.
+- **SAM / PSAM (slots 1..4)**: bloque "SAM / PSAM" en el panel (PROBAR SAM 1..4 + consola de
+  APDUs crudas al slot elegido) y `Sam.kt` (probe con SELECT_SLOT+DETECT+OPEN para ATR, sesión de
+  APDUs con cierre y re-selección de slot 0).
+- **Agente**: ops `sams` (lista de slots con available/present/open/atr/note) y `sam`
+  (`slot`, `slot_params`, `apdus` → atr, lines, error); `icc` acepta `slot` y `slot_params`.
+
 ## [1.1.1] - 2026-12-20
 
 ### Corregido

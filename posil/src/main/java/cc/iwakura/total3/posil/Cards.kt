@@ -207,9 +207,14 @@ object Icc {
     fun <T : Any> readIfPresent(
         client: PosilClient,
         allowPinVerify: Boolean = false,
+        slot: Byte = CUSTOMER_SLOT,
+        slotParams: ByteArray = ByteArray(0),
         block: (atr: ByteArray, ApduChannel) -> T,
     ): T? = client.session {
-        val selected = client.request(Posil.ICC_SELECT_SLOT, ParcelOut().bytes(byteArrayOf(CUSTOMER_SLOT)).toByteArray())
+        val selected = client.request(
+            Posil.ICC_SELECT_SLOT,
+            ParcelOut().bytes(byteArrayOf(slot) + slotParams).toByteArray(),
+        )
         if (!selected.ok) return@session null
         try {
             // Any non-zero code means "no card": the code for an empty slot is not documented.
@@ -222,6 +227,12 @@ object Icc {
             block(atr, Apdu.channel(client, Posil.ICC_APDU, allowPinVerify))
         } finally {
             runCatching { client.request(Posil.ICC_CLOSE, timeoutMs = 3_000) }
+            if (slot != CUSTOMER_SLOT) {
+                // OEM rule: re-select the customer slot after probing/using a SAM socket.
+                runCatching {
+                    client.request(Posil.ICC_SELECT_SLOT, ParcelOut().bytes(byteArrayOf(CUSTOMER_SLOT)).toByteArray())
+                }
+            }
         }
     }
 }

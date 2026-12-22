@@ -46,6 +46,14 @@ class AgentService : Service() {
         private const val TAG = "LabMasterAgent"
         private const val CHANNEL = "agent"
         private const val NOTIF = 41
+
+        /** POSIL ids the lab probe op may send: card-reader open/detect/close/exchange only. */
+        private val PROBE_IDS = setOf(
+            64, 65, 67, 68,                    // PICC open/detect/remove/close
+            69, 70, 71, 72, 73, 74, 75,        // M1 auth/read/write/operate, raw, VICC, MIFARE
+            192, 193, 194, 195,                // FeliCa open/detect/exchange/close
+            196, 197, 198, 199,                // VICC_FM open/detect/exchange/close
+        )
     }
 
     private var server: ServerSocket? = null
@@ -72,6 +80,7 @@ class AgentService : Service() {
 
     override fun onDestroy() {
         running = false
+        runCatching { CardBridge.closeAll() }
         runCatching { server?.close() }
         thread?.interrupt()
         super.onDestroy()
@@ -120,8 +129,16 @@ class AgentService : Service() {
                 "sp" -> opSp()
                 "screen" -> opScreen(o.optBoolean("on", true))
                 "icc" -> opIcc(o)
+                "sams" -> opSams(o)
+                "sam" -> opSam(o)
+                "samopen" -> opSamOpen(o)
                 "picc" -> opPicc(o)
+                "probe" -> opProbe(o)
                 "msr" -> opMsr(o)
+                "cardopen" -> CardBridge.open(o)
+                "cardapdu" -> CardBridge.apdu(o)
+                "cardclose" -> CardBridge.close(o.optString("sid"))
+                "sim" -> opSim(o)
                 "print" -> opPrint(o)
                 else -> JSONObject().put("ok", false).put("error", "unknown op '$op'")
             }
@@ -131,6 +148,43 @@ class AgentService : Service() {
             JSONObject().put("ok", false)
                 .put("error", (e.javaClass.simpleName + ": " + (e.message ?: "")).trim())
                 .toString()
+        }
+    }
+
+    // ------------------------------------------------------------------------------ sim / rootd
+
+    /**
+     * SIM/USIM reads: forwards to labrootd (root, 127.0.0.1:9092, `sim <cmd>`), which runs the
+     * app_process helper (rootd/simhelper). `cmd` is validated to [A-Za-z0-9 ._:=/-].
+     */
+    private fun opSim(o: JSONObject): JSONObject {
+        val cmd = o.optString("cmd", "info").trim()
+        if (cmd.isEmpty() || cmd.length > 200 || !cmd.matches(Regex("[A-Za-z0-9 ._:=/-]+"))) {
+            return JSONObject().put("ok", false).put("error", "cmd no válido (solo [A-Za-z0-9 ._:=/-])")
+        }
+        val raw = try {
+            Socket().use { s ->
+                s.connect(InetSocketAddress("127.0.0.1", 9092), 1200)
+                s.soTimeout = 60_000
+                s.getOutputStream().write("sim $cmd\n".toByteArray(Charsets.UTF_8))
+                s.getOutputStream().flush()
+                val sb = StringBuilder()
+                val r = s.getInputStream().bufferedReader(Charsets.UTF_8)
+                while (sb.length < 200_000) {
+                    val ch = r.read()
+                    if (ch < 0 || ch == '\n'.code) break
+                    sb.append(ch.toChar())
+                }
+                sb.toString()
+            }
+        } catch (e: Exception) {
+            return JSONObject().put("ok", false)
+                .put("error", "labrootd no responde en 127.0.0.1:9092 (arráncalo: lab.sh rootd)")
+        }
+        return try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", "respuesta de rootd: " + raw.take(200))
         }
     }
 
@@ -232,11 +286,56 @@ class AgentService : Service() {
     private fun opIcc(o: JSONObject): JSONObject {
         val cmds = apdus(o)
         val allowPin = o.optBoolean("allow_pin", false)
+        val slot = o.optInt("slot", 0).toByte()
+        val slotParams = o.optString("slot_params", "").let { if (it.isEmpty()) ByteArray(0) else hexToBytes(it) }
         return withClient { client ->
-            val res = Icc.readIfPresent(client, allowPinVerify = allowPin) { atr, channel ->
+            val res = Icc.readIfPresent(client, allowPinVerify = allowPin, slot = slot, slotParams = slotParams) { atr, channel ->
                 JSONObject().put("atr", atr.hex()).put("transcript", exchangeAll(channel, cmds))
             }
             res ?: JSONObject().put("ok", false).put("error", "no_card")
+        }
+    }
+
+    private fun opSams(o: JSONObject): JSONObject {
+        val params = o.optString("slot_params", "")
+        return try {
+            val arr = JSONArray()
+            for (s in Sam.probeAll(params)) {
+                arr.put(
+                    JSONObject().put("slot", s.n).put("available", s.available).put("present", s.present)
+                        .put("open", s.open).put("atr", s.atr).put("note", s.note)
+                )
+            }
+            JSONObject().put("ok", true).put("slots", arr)
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun opSam(o: JSONObject): JSONObject {
+        val slot = o.optInt("slot", 1)
+        val cmds = apdus(o)
+        val params = o.optString("slot_params", "")
+        return try {
+            val r = Sam.transact(slot, cmds, params)
+            val lines = JSONArray()
+            for (l in r.lines) lines.put(JSONObject().put("req", l.req).put("rsp", l.rsp))
+            val res = JSONObject().put("ok", r.error == null).put("slot", slot).put("atr", r.atr).put("lines", lines)
+            if (r.error != null) res.put("error", r.error)
+            res
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun opSamOpen(o: JSONObject): JSONObject {
+        val slot = o.optInt("slot", 1)
+        val params = o.optString("slot_params", "")
+        return try {
+            val s = Sam.openOnly(slot, params)
+            JSONObject().put("ok", true).put("slot", s.n).put("open", s.open).put("atr", s.atr).put("note", s.note)
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: e.javaClass.simpleName)
         }
     }
 
@@ -257,6 +356,54 @@ class AgentService : Service() {
             } catch (e: ReaderException) {
                 JSONObject().put("ok", false).put("error", e.problem.name.lowercase())
             }
+        }
+    }
+
+    /**
+     * Lab-only: sends an explicit list of POSIL commands in one POSIL session, for probing
+     * card-reader technologies the shared allow-list does not cover (alternate PICC_DETECT
+     * modes, FeliCa, VICC, MIFARE). Only card-reader ids are admitted; PED/PIN/key ids are
+     * refused here and in [PosilClient.labRequest]. No app flow uses this.
+     */
+    private fun opProbe(o: JSONObject): JSONObject = withClient { client ->
+        client.session {
+            val steps = o.optJSONArray("steps") ?: JSONArray()
+            val out = JSONArray()
+            for (i in 0 until steps.length()) {
+                val st = steps.getJSONObject(i)
+                val cmd = st.getInt("cmd")
+                val item = JSONObject().put("cmd", cmd)
+                if (cmd !in PROBE_IDS) {
+                    out.put(item.put("ok", false).put("error", "not on the probe list"))
+                    continue
+                }
+                val args = when {
+                    st.has("preint") || st.has("ints") || st.has("bytes") -> {
+                        val p = ParcelOut()
+                        if (st.has("preint")) p.int(st.getInt("preint"))
+                        if (st.has("ints")) {
+                            val a = st.getJSONArray("ints")
+                            p.ints(*IntArray(a.length()) { a.getInt(it) })
+                        }
+                        if (st.has("bytes")) p.bytes(hexToBytes(st.getString("bytes")))
+                        p.toByteArray()
+                    }
+                    else -> ByteArray(0)
+                }
+                if (st.has("wait_ms")) Thread.sleep(st.getLong("wait_ms"))
+                val t0 = System.nanoTime()
+                try {
+                    val reply = client.labRequest(cmd, args, st.optLong("timeout_ms", 5_000))
+                    item.put("ok", reply.ok).put("error", reply.error).put("code", reply.body.code)
+                    reply.body.data?.let { item.put("data", it.hex()) }
+                    reply.body.ints?.let { item.put("ints", it.joinToString(",")) }
+                } catch (e: Exception) {
+                    item.put("ok", false).put("error", e.message ?: e.javaClass.simpleName)
+                }
+                item.put("ms", (System.nanoTime() - t0) / 1_000_000)
+                out.put(item)
+            }
+            JSONObject().put("ok", true).put("steps", out)
         }
     }
 

@@ -11,8 +11,8 @@ android {
         applicationId = "cc.lab217.labmaster"
         minSdk = 35
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 7
+        versionName = "1.5.0"
     }
 
     // Published lab builds use the standard debug key so anyone can rebuild the same APK.

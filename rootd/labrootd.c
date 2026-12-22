@@ -21,6 +21,8 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <poll.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -32,6 +34,7 @@
 #define CA_APEX "/apex/com.android.conscrypt/cacerts"
 #define FRIDA LAB_DIR "/frida-server"
 #define FRIDA_LOG LAB_DIR "/frida.log"
+#define SIM_HELPER LAB_DIR "/simhelper.jar"
 
 // Installs the CACERTS_DIR PEM files as system CAs for Android 10-15 without touching /system:
 // a tmpfs fills both store paths (factory CAs come from the versioned APEX mount, which the
@@ -258,10 +261,89 @@ static void ca_off(int fd) {
     system("(setprop ctl.restart zygote) >/dev/null 2>&1 &");
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// `sim <args...>`: runs the root-side SIM helper (Java, app_process) and returns its one JSON line.
+// The helper lives at /data/local/tmp/lab/simhelper.jar (built by build.sh: rootd/simhelper).
+static void sim_cmd(int fd, char *args) {
+    // tokens: no shell is involved; reject anything that is not [A-Za-z0-9 ._:=/-]
+    for (const char *p = args; *p; p++) {
+        if (!(isalnum((unsigned char)*p) || *p == ' ' || *p == '.' || *p == '_' || *p == ':' || *p == '=' || *p == '/' || *p == '-')) {
+            send_line(fd, "{\"ok\":false,\"error\":\"bad args\"}\n");
+            return;
+        }
+    }
+    if (access(SIM_HELPER, R_OK) != 0) {
+        send_line(fd, "{\"ok\":false,\"error\":\"falta %s (adb push simhelper.jar)\"}\n", SIM_HELPER);
+        return;
+    }
+    int pipefd[2];
+    if (pipe(pipefd) != 0) { send_line(fd, "{\"ok\":false,\"error\":\"pipe\"}\n"); return; }
+    pid_t pid = fork();
+    if (pid < 0) { close(pipefd[0]); close(pipefd[1]); send_line(fd, "{\"ok\":false,\"error\":\"fork\"}\n"); return; }
+    if (pid == 0) {
+        dup2(pipefd[1], STDOUT_FILENO);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) dup2(devnull, STDERR_FILENO);
+        close(pipefd[0]); close(pipefd[1]);
+        setenv("CLASSPATH", SIM_HELPER, 1);
+        setenv("ANDROID_ROOT", "/system", 0);
+        setenv("ANDROID_DATA", "/data", 0);
+        // argv: app_process /system/bin SimHelper <tokens...>
+        char *argv[32];
+        int n = 0;
+        argv[n++] = (char *)"app_process";
+        argv[n++] = (char *)"/system/bin";
+        argv[n++] = (char *)"SimHelper";
+        char *save = NULL;
+        for (char *tok = strtok_r(args, " \t", &save); tok && n < 31; tok = strtok_r(NULL, " \t", &save)) argv[n++] = tok;
+        argv[n] = NULL;
+        execv("/system/bin/app_process", argv);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    size_t cap = 131072, used = 0;
+    char *out = malloc(cap);
+    if (!out) { close(pipefd[0]); kill(pid, SIGKILL); waitpid(pid, NULL, 0); send_line(fd, "{\"ok\":false,\"error\":\"oom\"}\n"); return; }
+    struct pollfd pfd = { .fd = pipefd[0], .events = POLLIN };
+    int done = 0, timed_out = 0;
+    while (!done) {
+        int pr = poll(&pfd, 1, 30000);
+        if (pr == 0) { timed_out = 1; break; }           // helper stuck: kill it
+        if (pr < 0) { if (errno == EINTR) continue; break; }
+        char chunk[4096];
+        ssize_t r = read(pipefd[0], chunk, sizeof chunk);
+        if (r <= 0) break;                                // EOF
+        size_t room = cap - used - 1;
+        if (room > (size_t)r) room = (size_t)r;
+        if (room > 0) { memcpy(out + used, chunk, room); used += room; }
+    }
+    close(pipefd[0]);
+    if (timed_out) kill(pid, SIGKILL);
+    int st = 0; waitpid(pid, &st, 0);
+    // one line out: any newline inside the JSON text becomes a space
+    for (size_t i = 0; i < used; i++) if (out[i] == '\n' || out[i] == '\r') out[i] = ' ';
+    out[used] = 0;
+    if (used == 0) {
+        send_line(fd, "{\"ok\":false,\"error\":\"sim helper sin salida (rc=%d)\"}\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+    } else {
+        // send_line() buffers 4 KB; a dump is larger, so write the whole JSON line directly.
+        size_t off = 0, len = strlen(out);
+        while (off < len) {
+            ssize_t w = write(fd, out + off, len - off);
+            if (w <= 0) break;
+            off += (size_t)w;
+        }
+        (void)!write(fd, "\n", 1);
+    }
+    free(out);
+}
+
 static void handle(int fd, char *line) {
     size_t n = strlen(line);
     while (n && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' ')) line[--n] = 0;
     if (strcmp(line, "ping") == 0) { send_line(fd, "pong\n"); return; }
+    if (strncmp(line, "sim", 3) == 0 && (line[3] == ' ' || line[3] == 0)) { sim_cmd(fd, line + 3 + (line[3] == ' ')); return; }
     if (strcmp(line, "status") == 0) { status_reply(fd); return; }
     if (strncmp(line, "ca add ", 7) == 0) { ca_add(fd, line + 7); return; }
     if (strcmp(line, "ca clear") == 0) { ca_clear(fd); return; }

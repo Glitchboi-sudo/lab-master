@@ -54,9 +54,25 @@ object Posil {
         ICC_DETECT, ICC_OPEN, ICC_APDU, ICC_CLOSE, ICC_SELECT_SLOT,
     )
 
+    /**
+     * Query-only PED ids, off by default. [allowInspection] turns them on once, from the agent
+     * that needs a key inventory. Nothing here writes a key, erases one, captures a PIN or
+     * produces a cryptogram; [INSPECTION_CAPABLE] is hardcoded so no caller can widen it.
+     */
+    @Volatile private var inspection: Set<Int> = emptySet()
+
+    private val INSPECTION_CAPABLE = setOf(16, 17, 26, 136, 142, 144)
+
+    fun allowInspection(ids: Set<Int>) {
+        require(ids.all { it in INSPECTION_CAPABLE }) {
+            "only query-only PED ids may be enabled; refused ${ids - INSPECTION_CAPABLE}"
+        }
+        inspection = ids
+    }
+
     /** `null` when the request may be sent, else why it is refused. */
     fun refusal(cmd: Int, args: ByteArray): String? {
-        if (cmd !in ALLOWED) return "command $cmd is not on the allow-list"
+        if (cmd !in ALLOWED && cmd !in inspection) return "command $cmd is not on the allow-list"
         if (cmd == SP_POWER) {
             val on = runCatching { ParcelIn(args).let { if (it.int() == 1) it.int() else 0 } }.getOrDefault(0)
             // SP_POWER(0) marks the secure processor off in the daemon; nothing here may send it.

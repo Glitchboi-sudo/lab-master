@@ -21,6 +21,8 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <poll.h>
 #include <sys/types.h>
@@ -339,10 +341,108 @@ static void sim_cmd(int fd, char *args) {
     free(out);
 }
 
+// ---------------------------------------------------------------------------------------------
+// `posil <hexframe> [timeout_ms]`: sends ONE POSIL frame straight to /dev/socket/posild and
+// returns every frame that came back (`ok <hex>`), stopping at the first reply frame (type 0)
+// or at the deadline. This helper runs as root, so it is not subject to posrelay's PED
+// deny-list (ids 63, 86, 128-157, 241, 65528-65535); the agent in Lab Master is the client.
+#define POSILD_PATH "/dev/socket/posild"
+
+static int hex_nib(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void posil_cmd(int fd, char *args) {
+    char *hex = strtok(args, " \t");
+    char *tms = strtok(NULL, " \t");
+    if (!hex) { send_line(fd, "err usage: posil <hexframe> [timeout_ms]\n"); return; }
+    size_t hn = strlen(hex);
+    if (hn < 16 || (hn & 1) || hn > 40000) { send_line(fd, "err bad-hex\n"); return; }
+    int timeout_ms = tms ? atoi(tms) : 3000;
+    if (timeout_ms < 50) timeout_ms = 50;
+    if (timeout_ms > 120000) timeout_ms = 120000;
+    size_t blen = hn / 2;
+    unsigned char *buf = malloc(blen);
+    if (!buf) { send_line(fd, "err oom\n"); return; }
+    for (size_t i = 0; i < blen; i++) {
+        int a = hex_nib((unsigned char)hex[2 * i]), b = hex_nib((unsigned char)hex[2 * i + 1]);
+        if (a < 0 || b < 0) { free(buf); send_line(fd, "err bad-hex\n"); return; }
+        buf[i] = (unsigned char)((a << 4) | b);
+    }
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s < 0) { int e = errno; free(buf); send_line(fd, "err socket %d\n", e); return; }
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", POSILD_PATH);
+    if (connect(s, (struct sockaddr *)&sa, sizeof sa) != 0) {
+        int e = errno; close(s); free(buf); send_line(fd, "err connect %d\n", e); return;
+    }
+    size_t off = 0;
+    while (off < blen) {
+        ssize_t w = write(s, buf + off, blen - off);
+        if (w <= 0) break;
+        off += (size_t)w;
+    }
+    free(buf);
+    size_t cap = 65536, used = 0;
+    unsigned char *in = malloc(cap);
+    if (!in) { close(s); send_line(fd, "err oom\n"); return; }
+    struct timeval t0;
+    gettimeofday(&t0, NULL);
+    long deadline = t0.tv_sec * 1000L + t0.tv_usec / 1000L + timeout_ms;
+    for (;;) {
+        struct timeval now;
+        gettimeofday(&now, NULL);
+        long left = deadline - (now.tv_sec * 1000L + now.tv_usec / 1000L);
+        if (left <= 0) break;
+        struct pollfd pfd = { .fd = s, .events = POLLIN };
+        int pr = poll(&pfd, 1, (int)left);
+        if (pr <= 0) break;
+        if (used + 4096 > cap) {
+            if (cap >= 262144) break;
+            unsigned char *n = realloc(in, cap * 2);
+            if (!n) break;
+            in = n; cap *= 2;
+        }
+        ssize_t r = read(s, in + used, cap - used);
+        if (r <= 0) break;
+        used += (size_t)r;
+        size_t pos = 0; int done = 0;
+        while (pos + 4 <= used) {
+            size_t flen = ((size_t)in[pos] << 24) | ((size_t)in[pos + 1] << 16) |
+                          ((size_t)in[pos + 2] << 8) | in[pos + 3];
+            if (flen < 1 || flen > 8192 || pos + 4 + flen > used) break;
+            if (in[pos + 4] == 0) { done = 1; break; }   // type 0 = solicited reply
+            pos += 4 + flen;
+        }
+        if (done) break;
+    }
+    close(s);
+    char *out = malloc(used * 2 + 8);
+    if (!out) { free(in); send_line(fd, "err oom\n"); return; }
+    size_t n = 0;
+    memcpy(out, "ok ", 3); n = 3;
+    for (size_t i = 0; i < used; i++) n += (size_t)sprintf(out + n, "%02x", in[i]);
+    out[n++] = '\n';
+    size_t woff = 0;
+    while (woff < n) {
+        ssize_t w = write(fd, out + woff, n - woff);
+        if (w <= 0) break;
+        woff += (size_t)w;
+    }
+    free(out);
+    free(in);
+}
+
 static void handle(int fd, char *line) {
     size_t n = strlen(line);
     while (n && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' ')) line[--n] = 0;
     if (strcmp(line, "ping") == 0) { send_line(fd, "pong\n"); return; }
+    if (strncmp(line, "posil ", 6) == 0) { posil_cmd(fd, line + 6); return; }
     if (strncmp(line, "sim", 3) == 0 && (line[3] == ' ' || line[3] == 0)) { sim_cmd(fd, line + 3 + (line[3] == ' ')); return; }
     if (strcmp(line, "status") == 0) { status_reply(fd); return; }
     if (strncmp(line, "ca add ", 7) == 0) { ca_add(fd, line + 7); return; }

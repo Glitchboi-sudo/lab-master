@@ -18,6 +18,7 @@ import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.IBinder
 import cc.iwakura.total3.posil.Icc
+import cc.iwakura.total3.posil.PedInspect
 import cc.iwakura.total3.posil.Msr
 import cc.iwakura.total3.posil.ParcelOut
 import cc.iwakura.total3.posil.Picc
@@ -196,6 +197,7 @@ class AgentService : Service() {
             val res: JSONObject = when (op) {
                 "status" -> JSONObject().put("ok", true).put("agent", true).put("port", PORT)
                 "sp" -> opSp()
+                "ped" -> opPed(o)
                 "screen" -> opScreen(o.optBoolean("on", true))
                 "icc" -> opIcc(o)
                 "sams" -> opSams(o)
@@ -306,6 +308,66 @@ class AgentService : Service() {
             last = obj
         }
         last ?: JSONObject().put("ok", false).put("error", "no reply")
+    }
+
+    // ----------------------------------------------------------------------------- ped (query)
+
+    /**
+     * PED inventory: what the secure processor holds and whether it is healthy. Query-only by
+     * construction — see [PedInspect], whose id list is the gate. KCV and KSN identify a key
+     * without revealing it, and the KSN travels in the clear in every transaction anyway.
+     *
+     * `{"op":"ped","what":"version"|"selfcheck"|"inventory", "mask":16, "indices":16, "groups":10}`
+     */
+    private fun hexOf(bytes: ByteArray): String = bytes.joinToString("") { "%02X".format(it) }
+
+    private fun opPed(o: JSONObject): JSONObject {
+        // These go straight to /dev/socket/posild through labrootd: posrelay refuses every PED
+        // id (63, 86, 128-157, 241, 65528-65535) with REQUEST_NOT_SUPPORTED for apps.
+        val what = o.optString("what", "inventory")
+        return try {
+            when (what) {
+                "version" -> PedOps.version()
+                "selfcheck" -> PedOps.selfCheck(o.optInt("mask", 16))
+                "random" -> PedOps.random(o.optInt("len", 8))
+                "kcv" -> PedOps.kcv(o.optInt("type", 7), o.optInt("index", 1))
+                "ksn" -> PedOps.ksn(o.optInt("group", 1))
+                "inventory" -> PedOps.inventory(o.optInt("maxIndex", 8), o.optInt("maxGroup", 16))
+                "mac" -> PedOps.macDukpt(
+                    o.optInt("group", 1), o.optInt("mode", 0),
+                    PedOps.unhex(o.optString("data", "12345678")),
+                )
+                "dukpt" -> PedOps.dukptDes(
+                    o.optInt("group", 1), o.optInt("type", 0),
+                    PedOps.unhex(o.optString("iv", "")), o.optInt("mode", 0),
+                    PedOps.unhex(o.optString("data", "12345678")),
+                )
+                "calcdes" -> PedOps.calcDes(
+                    o.optInt("type", 7), o.optInt("index", 1), o.optInt("mode", 1),
+                    PedOps.unhex(o.optString("data", "0000000000000000")),
+                )
+                "pinblock" -> PedOps.pinBlock(
+                    o.optInt("fetch", 2), o.optInt("index", 1), o.optInt("fmt", 32),
+                    o.optInt("timeout", 15_000),
+                    PedOps.unhex(o.optString("data", "")),
+                    o.optString("lens", "4"), o.optInt("rotation", 0),
+                )
+                "verifyplain" -> PedOps.verifyPlainPin(
+                    o.optInt("slot", 1), o.optInt("mode", 0), o.optInt("timeout", 15_000),
+                    o.optString("lens", "4"), o.optInt("rotation", 0),
+                )
+                "raw" -> PedOps.raw(
+                    o.optInt("cmd", 16), PedOps.unhex(o.optString("args", "")), o.optInt("timeout", 3_000),
+                )
+                else -> JSONObject().put("ok", false).put("error", "unknown ped what '$what'")
+            }
+        } catch (e: PedOps.RootdDown) {
+            JSONObject().put("ok", false).put("error", e.message)
+        } catch (e: PedOps.NoReply) {
+            JSONObject().put("ok", false).put("error", e.message)
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", "ped: ${e.message ?: e.javaClass.simpleName}")
+        }
     }
 
     private fun opScreen(on: Boolean): JSONObject = withClient { client ->

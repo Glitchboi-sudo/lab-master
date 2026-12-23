@@ -4,6 +4,17 @@ Todos los cambios notables de Lab Master se documentan en este archivo. El forma
 [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el versionado es
 [SemVer](https://semver.org/lang/es/).
 
+## [1.6.0] - 2026-12-22
+
+### Añadido
+- **PED por posild directo**: `labrootd` gana el comando `posil <hexframe> [timeout_ms]`, que
+  abre `/dev/socket/posild` como root y devuelve las tramas recibidas. Salta la deny-list de
+  PED de posrelay (ids 63, 86, 128-157, 241, 65528-65535).
+- **`ped` del agente ampliado** (`PedOps.kt`): `version` (SP + `PEDSTA`), `selfcheck`,
+  `inventory` (tipos de llave reales del SDK: TLK 1…TRK 17, índices y grupos DUKPT), `random`,
+  `kcv`, `ksn`, `mac` (PED_GET_MAC_DUKPT 133), `dukpt` (PED_DUKPT_DES 141), `calcdes`,
+  `pinblock` (131), `verifyplain` (134) y `raw` (id POSIL + args hex).
+
 ## [1.5.0] - 2026-12-21
 
 ### Añadido

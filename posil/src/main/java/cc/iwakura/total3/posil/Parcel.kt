@@ -31,6 +31,15 @@ class ParcelOut {
         }
     }
 
+    /** Android `Parcel.writeString`: int32 length, UTF-16LE chars, NUL, padded to a multiple of four. */
+    fun str(value: String) = apply {
+        int(value.length)
+        val raw = value.toByteArray(Charsets.UTF_16LE)
+        out.write(raw)
+        out.write(0); out.write(0)
+        repeat((4 - (raw.size + 2) % 4) % 4) { out.write(0) }
+    }
+
     fun toByteArray(): ByteArray = out.toByteArray()
 }
 
